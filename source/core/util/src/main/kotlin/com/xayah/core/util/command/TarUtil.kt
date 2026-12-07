@@ -192,4 +192,30 @@ object Tar {
             .toSpaceString()
         return if (extra.isEmpty()) tarCmd else "zstd -d -c - | $tarCmd"
     }
+
+    suspend fun compressPaths(srcDir: String, paths: List<String>, dst: String): ShellResult {
+        val quotedPaths = paths.joinToString(" ") { "${SymbolUtil.QUOTE}$it${SymbolUtil.QUOTE}" }
+        return execute(
+            "--totals",
+            "-cpf",
+            "${SymbolUtil.QUOTE}$dst${SymbolUtil.QUOTE}",
+            "-C",
+            "${SymbolUtil.QUOTE}$srcDir${SymbolUtil.QUOTE}",
+            "--",
+            quotedPaths,
+        )
+    }
+
+    suspend fun list(src: String): ShellResult = execute(
+        "-tf",
+        "${SymbolUtil.QUOTE}$src${SymbolUtil.QUOTE}",
+    )
+
+    suspend fun extract(src: String, dst: String): ShellResult = execute(
+        "--totals",
+        "-xpf",
+        "${SymbolUtil.QUOTE}$src${SymbolUtil.QUOTE}",
+        "-C",
+        "${SymbolUtil.QUOTE}$dst${SymbolUtil.QUOTE}",
+    )
 }

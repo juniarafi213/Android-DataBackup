@@ -19,6 +19,9 @@ import com.xayah.libpickyou.PickYouLauncher
 import com.xayah.libpickyou.parcelables.DirChildrenParcelable
 import com.xayah.libpickyou.parcelables.FileParcelable
 import com.xayah.libpickyou.ui.model.PickerType
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -43,10 +46,14 @@ class UsbSsdClientImpl(
     private val extra: UsbSsdExtra,
 ) : StreamingCloudClient {
 
-    private val lock = Any()
+    private val mutex = Mutex()
     private var socket: Socket? = null
     private var dataIn: DataInputStream? = null
     private var dataOut: DataOutputStream? = null
+
+    private inline fun <T> withLockBlocking(crossinline block: () -> T): T = runBlocking {
+        mutex.withLock { block() }
+    }
 
     private fun log(msg: () -> String): String = run {
         LogUtil.log { "UsbSsdClientImpl" to msg() }
@@ -87,7 +94,7 @@ class UsbSsdClientImpl(
         return resp
     }
 
-    override fun connect(): Unit = synchronized(lock) {
+    override fun connect(): Unit = withLockBlocking {
         disconnectInternal()
         val host = entity.host.ifBlank { "127.0.0.1" }
         val port = extra.port
@@ -118,12 +125,12 @@ class UsbSsdClientImpl(
         socket = null
     }
 
-    override fun disconnect(): Unit = synchronized(lock) {
+    override fun disconnect(): Unit = withLockBlocking {
         disconnectInternal()
     }
 
     override fun mkdir(dst: String) {
-        synchronized(lock) {
+        withLockBlocking {
             log { "mkdir: $dst" }
             sendJson(JsonObject().apply {
                 addProperty("op", "MKDIR")
@@ -134,7 +141,7 @@ class UsbSsdClientImpl(
     }
 
     override fun mkdirRecursively(dst: String) {
-        synchronized(lock) {
+        withLockBlocking {
             log { "mkdirRecursively: $dst" }
             sendJson(JsonObject().apply {
                 addProperty("op", "MKDIR")
@@ -145,7 +152,7 @@ class UsbSsdClientImpl(
     }
 
     override fun renameTo(src: String, dst: String) {
-        synchronized(lock) {
+        withLockBlocking {
             log { "renameTo: $src -> $dst" }
             sendJson(JsonObject().apply {
                 addProperty("op", "RENAME")
@@ -161,33 +168,35 @@ class UsbSsdClientImpl(
         val srcFile = File(src)
         val srcFileSize = srcFile.length()
         log { "upload: $src -> $dstPath ($srcFileSize bytes)" }
-        uploadStream(
-            dstFilePath = dstPath,
-            verify = false,
-            compression = "",
-            totalBytes = srcFileSize,
-            onUploading = onUploading,
-        ) { outStream ->
-            FileInputStream(srcFile).use { fis ->
-                CountingInputStreamImpl(fis, srcFileSize, onUploading).use { counting ->
-                    counting.copyTo(outStream, 64 * 1024)
-                    if (counting.byteCount == 0L && srcFileSize > 0L) {
-                        throw IOException("Failed to read source file: 0 bytes read.")
+        runBlocking {
+            uploadStream(
+                dstFilePath = dstPath,
+                verify = false,
+                compression = "",
+                totalBytes = srcFileSize,
+                onUploading = onUploading,
+            ) { outStream ->
+                FileInputStream(srcFile).use { fis ->
+                    CountingInputStreamImpl(fis, srcFileSize, onUploading).use { counting ->
+                        counting.copyTo(outStream, 64 * 1024)
+                        if (counting.byteCount == 0L && srcFileSize > 0L) {
+                            throw IOException("Failed to read source file: 0 bytes read.")
+                        }
                     }
                 }
+                true
             }
-            true
         }
     }
 
-    override fun uploadStream(
+    override suspend fun uploadStream(
         dstFilePath: String,
         verify: Boolean,
         compression: String,
         totalBytes: Long,
         onUploading: (read: Long, total: Long) -> Unit,
-        producer: (OutputStream) -> Boolean,
-    ): Unit = synchronized(lock) {
+        producer: suspend (OutputStream) -> Boolean,
+    ): Unit = mutex.withLock {
         ensureConnected()
         log { "uploadStream: -> $dstFilePath (verify=$verify, compression=$compression)" }
         sendJson(JsonObject().apply {
@@ -257,19 +266,21 @@ class UsbSsdClientImpl(
         val name = PathUtil.getFileName(src)
         val dstPath = "$dst/$name"
         log { "download: $src -> $dstPath" }
-        downloadStream(srcFilePath = src, onDownloading = onDownloading) { stream ->
-            FileOutputStream(File(dstPath)).use { fos ->
-                stream.copyTo(fos, 64 * 1024)
+        runBlocking {
+            downloadStream(srcFilePath = src, onDownloading = onDownloading) { stream ->
+                FileOutputStream(File(dstPath)).use { fos ->
+                    stream.copyTo(fos, 64 * 1024)
+                }
+                true
             }
-            true
         }
     }
 
-    override fun downloadStream(
+    override suspend fun downloadStream(
         srcFilePath: String,
         onDownloading: (written: Long, total: Long) -> Unit,
-        consumer: (InputStream) -> Boolean,
-    ): Unit = synchronized(lock) {
+        consumer: suspend (InputStream) -> Boolean,
+    ): Unit = mutex.withLock {
         ensureConnected()
         log { "downloadStream: $srcFilePath" }
         val resp = sendJson(JsonObject().apply {
@@ -333,7 +344,7 @@ class UsbSsdClientImpl(
     }
 
     override fun deleteFile(src: String) {
-        synchronized(lock) {
+        withLockBlocking {
             log { "deleteFile: $src" }
             sendJson(JsonObject().apply {
                 addProperty("op", "DELETE")
@@ -344,7 +355,7 @@ class UsbSsdClientImpl(
     }
 
     override fun removeDirectory(src: String) {
-        synchronized(lock) {
+        withLockBlocking {
             log { "removeDirectory: $src" }
             sendJson(JsonObject().apply {
                 addProperty("op", "DELETE")
@@ -355,7 +366,7 @@ class UsbSsdClientImpl(
     }
 
     override fun clearEmptyDirectoriesRecursively(src: String) {
-        synchronized(lock) {
+        withLockBlocking {
             sendJson(JsonObject().apply {
                 addProperty("op", "CLEAR_EMPTY")
                 addProperty("path", src)
@@ -364,7 +375,7 @@ class UsbSsdClientImpl(
     }
 
     override fun deleteRecursively(src: String) {
-        synchronized(lock) {
+        withLockBlocking {
             log { "deleteRecursively: $src" }
             sendJson(JsonObject().apply {
                 addProperty("op", "DELETE")
@@ -374,7 +385,7 @@ class UsbSsdClientImpl(
         }
     }
 
-    override fun listFiles(src: String): DirChildrenParcelable = synchronized(lock) {
+    override fun listFiles(src: String): DirChildrenParcelable = withLockBlocking {
         log { "listFiles: $src" }
         val resp = sendJson(JsonObject().apply {
             addProperty("op", "LIST")
@@ -395,7 +406,7 @@ class UsbSsdClientImpl(
         DirChildrenParcelable(files = files, directories = dirs)
     }
 
-    override fun walkFileTree(src: String): List<PathParcelable> = synchronized(lock) {
+    override fun walkFileTree(src: String): List<PathParcelable> = withLockBlocking {
         val resp = sendJson(JsonObject().apply {
             addProperty("op", "WALK")
             addProperty("path", src)
@@ -408,7 +419,7 @@ class UsbSsdClientImpl(
     }
 
     override fun exists(src: String): Boolean = runCatching {
-        synchronized(lock) {
+        withLockBlocking {
             val resp = sendJson(JsonObject().apply {
                 addProperty("op", "EXISTS")
                 addProperty("path", src)
@@ -418,7 +429,7 @@ class UsbSsdClientImpl(
     }.getOrElse { false }
 
     override fun size(src: String): Long = runCatching {
-        synchronized(lock) {
+        withLockBlocking {
             val resp = sendJson(JsonObject().apply {
                 addProperty("op", "SIZE")
                 addProperty("path", src)

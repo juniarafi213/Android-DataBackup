@@ -24,6 +24,7 @@ dependencies {
 
     // Gson
     implementation(libs.gson)
+    implementation(libs.kotlinx.coroutines.core.jvm)
 
     // Backends
     implementation(libs.apache.commons.net)

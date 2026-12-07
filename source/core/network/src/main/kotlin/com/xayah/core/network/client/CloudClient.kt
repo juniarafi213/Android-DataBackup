@@ -35,19 +35,19 @@ interface CloudClient {
 }
 
 interface StreamingCloudClient : CloudClient {
-    fun uploadStream(
+    suspend fun uploadStream(
         dstFilePath: String,
         verify: Boolean,
         compression: String,
         totalBytes: Long,
         onUploading: (read: Long, total: Long) -> Unit,
-        producer: (OutputStream) -> Boolean,
+        producer: suspend (OutputStream) -> Boolean,
     )
 
-    fun downloadStream(
+    suspend fun downloadStream(
         srcFilePath: String,
         onDownloading: (written: Long, total: Long) -> Unit,
-        consumer: (InputStream) -> Boolean,
+        consumer: suspend (InputStream) -> Boolean,
     )
 }
 

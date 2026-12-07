@@ -275,4 +275,9 @@ object BaseUtil {
             log = false,
         ).outString
     }
+
+    suspend fun removeFilesWithPrefix(vararg prefixes: String): ShellResult {
+        val args = prefixes.map { "$QUOTE$it$QUOTE*" }.toTypedArray()
+        return execute("rm", "-f", *args)
+    }
 }

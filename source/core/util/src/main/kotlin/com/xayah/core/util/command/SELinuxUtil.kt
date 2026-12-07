@@ -37,4 +37,22 @@ object SELinux {
             "$QUOTE$path/$QUOTE",
         )
     }
+
+    suspend fun chownFile(uid: UInt, gid: UInt, path: String): ShellResult = execute(
+        "chown",
+        "$uid:$gid",
+        "$QUOTE$path$QUOTE",
+    )
+
+    suspend fun chconFile(context: String, path: String): ShellResult = execute(
+        "chcon",
+        "$QUOTE$context$QUOTE",
+        "$QUOTE$path$QUOTE",
+    )
+
+    suspend fun chmod(mode: String, path: String): ShellResult = execute(
+        "chmod",
+        mode,
+        "$QUOTE$path$QUOTE",
+    )
 }

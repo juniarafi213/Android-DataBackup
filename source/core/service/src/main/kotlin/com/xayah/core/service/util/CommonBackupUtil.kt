@@ -20,7 +20,6 @@ import com.xayah.core.util.ConfigsConfigurationsName
 import com.xayah.core.util.ConfigsSystemAccountsName
 import com.xayah.core.util.LogUtil
 import com.xayah.core.util.PathUtil
-import com.xayah.core.util.SymbolUtil
 import com.xayah.core.util.command.BaseUtil
 import com.xayah.core.util.command.SELinux
 import com.xayah.core.util.command.Tar
@@ -188,17 +187,7 @@ class CommonBackupUtil @Inject constructor(
         }
 
         val dst = getSystemAccountsDst(dstDir)
-        val quotedPaths = relPaths.joinToString(" ") { "${SymbolUtil.QUOTE}$it${SymbolUtil.QUOTE}" }
-        val res = BaseUtil.execute(
-            "tar",
-            "--totals",
-            "-cpf",
-            "${SymbolUtil.QUOTE}$dst${SymbolUtil.QUOTE}",
-            "-C",
-            "/data",
-            "--",
-            quotedPaths,
-        )
+        val res = Tar.compressPaths(srcDir = "/data", paths = relPaths, dst = dst)
         out.addAll(res.out)
         var isSuccess = res.isSuccess
         if (isSuccess) {
@@ -219,7 +208,7 @@ class CommonBackupUtil @Inject constructor(
             return@run ShellResult(code = 0, input = listOf(), out = out)
         }
 
-        val listRes = BaseUtil.execute("tar", "-tf", "${SymbolUtil.QUOTE}$src${SymbolUtil.QUOTE}")
+        val listRes = Tar.list(src = src)
         if (listRes.isSuccess.not()) {
             out.addAll(listRes.out)
             return@run ShellResult(code = -1, input = listRes.input, out = out)
@@ -239,23 +228,14 @@ class CommonBackupUtil @Inject constructor(
             val (uid, gid) = rootService.getUidGid(absDir)
             savedOwners[relDir] = if (uid != 0u && uid != UInt.MAX_VALUE && gid != UInt.MAX_VALUE) (uid to gid) else (1000u to 1000u)
             // Remove stale SQLite journal/WAL/SHM files before extracting archived databases.
-            BaseUtil.execute(
-                "rm",
-                "-f",
-                "${SymbolUtil.QUOTE}$absDir/accounts_ce.db${SymbolUtil.QUOTE}*",
-                "${SymbolUtil.QUOTE}$absDir/accounts_de.db${SymbolUtil.QUOTE}*",
-                "${SymbolUtil.QUOTE}$absDir/accounts.db${SymbolUtil.QUOTE}*",
+            BaseUtil.removeFilesWithPrefix(
+                "$absDir/accounts_ce.db",
+                "$absDir/accounts_de.db",
+                "$absDir/accounts.db",
             )
         }
 
-        val extractRes = BaseUtil.execute(
-            "tar",
-            "--totals",
-            "-xpf",
-            "${SymbolUtil.QUOTE}$src${SymbolUtil.QUOTE}",
-            "-C",
-            "/data",
-        )
+        val extractRes = Tar.extract(src = src, dst = "/data")
         out.addAll(extractRes.out)
         var isSuccess = extractRes.isSuccess
 
@@ -264,15 +244,15 @@ class CommonBackupUtil @Inject constructor(
             val relDir = PathUtil.getParentPath(relFile)
             val (uid, gid) = savedOwners[relDir] ?: (1000u to 1000u)
             val ctx = savedContexts[relDir].orEmpty().ifEmpty { "u:object_r:system_data_file:s0" }
-            BaseUtil.execute("chown", "${uid}:${gid}", "${SymbolUtil.QUOTE}$absFile${SymbolUtil.QUOTE}").also {
+            SELinux.chownFile(uid = uid, gid = gid, path = absFile).also {
                 isSuccess = isSuccess && it.isSuccess
                 out.addAll(it.out)
             }
-            BaseUtil.execute("chmod", "0660", "${SymbolUtil.QUOTE}$absFile${SymbolUtil.QUOTE}").also {
+            SELinux.chmod(mode = "0660", path = absFile).also {
                 isSuccess = isSuccess && it.isSuccess
                 out.addAll(it.out)
             }
-            BaseUtil.execute("chcon", "${SymbolUtil.QUOTE}$ctx${SymbolUtil.QUOTE}", "${SymbolUtil.QUOTE}$absFile${SymbolUtil.QUOTE}").also {
+            SELinux.chconFile(context = ctx, path = absFile).also {
                 isSuccess = isSuccess && it.isSuccess
                 out.addAll(it.out)
             }

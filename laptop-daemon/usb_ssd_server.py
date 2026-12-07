@@ -310,40 +310,55 @@ def adb_reverse_loop(port: int, stop_event: threading.Event) -> None:
     if not adb_bin:
         print("[ADB] Warning: 'adb' not found in PATH; run 'adb reverse' manually.")
         return
-    known_devices: set[str] = set()
+    known_tunnels: dict[str, str] = {}
+    rule = f"tcp:{port}"
     while not stop_event.is_set():
         try:
             proc = subprocess.run(
-                [adb_bin, "devices"],
+                [adb_bin, "devices", "-l"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
                 timeout=5,
             )
-            current: set[str] = set()
+            current: dict[str, str] = {}
             for line in proc.stdout.splitlines()[1:]:
                 parts = line.split()
                 if len(parts) >= 2 and parts[1] == "device":
                     serial = parts[0]
-                    current.add(serial)
-                    if serial not in known_devices:
+                    transport = next((p for p in parts[2:] if p.startswith("transport_id:")), "")
+                    current[serial] = transport
+
+                    need_reverse = known_tunnels.get(serial) != transport
+                    if not need_reverse:
+                        chk = subprocess.run(
+                            [adb_bin, "-s", serial, "reverse", "--list"],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            text=True,
+                            timeout=5,
+                        )
+                        if chk.returncode != 0 or rule not in chk.stdout:
+                            need_reverse = True
+
+                    if need_reverse:
                         rev = subprocess.run(
-                            [adb_bin, "-s", serial, "reverse", f"tcp:{port}", f"tcp:{port}"],
+                            [adb_bin, "-s", serial, "reverse", rule, rule],
                             stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE,
                             text=True,
                             timeout=5,
                         )
                         if rev.returncode == 0:
-                            print(f"[ADB] Tunnel active on {serial}: phone 127.0.0.1:{port} -> laptop 127.0.0.1:{port}")
+                            print(f"[ADB] Tunnel active on {serial} ({transport}): phone 127.0.0.1:{port} -> laptop 127.0.0.1:{port}")
                         else:
                             print(f"[ADB] Failed reverse on {serial}: {rev.stderr.strip()}")
-            for removed in known_devices - current:
+            for removed in set(known_tunnels) - set(current):
                 print(f"[ADB] Device disconnected: {removed}")
-            known_devices = current
+            known_tunnels = current
         except Exception as exc:
             print(f"[ADB] Watcher error: {exc}")
-        stop_event.wait(3.0)
+        stop_event.wait(2.0)
 
 
 def main() -> None:

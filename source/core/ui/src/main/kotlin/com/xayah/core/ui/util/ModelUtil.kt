@@ -4,6 +4,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Usb
 import androidx.compose.material.icons.rounded.Web
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -19,6 +20,7 @@ val CloudType.icon: ImageVector
             CloudType.WEBDAV -> Icons.Rounded.Language
             CloudType.SMB -> Icons.Rounded.Storage
             CloudType.SFTP -> Icons.Rounded.Lan
+            CloudType.USB_SSD -> Icons.Rounded.Usb
         }
     }
 

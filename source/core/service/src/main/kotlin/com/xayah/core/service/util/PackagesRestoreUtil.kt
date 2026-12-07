@@ -16,6 +16,7 @@ import com.xayah.core.model.database.PackageEntity
 import com.xayah.core.model.database.TaskDetailPackageEntity
 import com.xayah.core.model.util.formatSize
 import com.xayah.core.network.client.CloudClient
+import com.xayah.core.network.client.StreamingCloudClient
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.util.LogUtil
 import com.xayah.core.util.PathUtil
@@ -156,6 +157,51 @@ class PackagesRestoreUtil @Inject constructor(
         else -> ""
     }
 
+    private suspend fun installApksFromDir(userId: Int, packageName: String, tmpApkPath: String, out: MutableList<String>): Boolean {
+        var isSuccess = true
+        rootService.listFilePaths(tmpApkPath).also { apksPath ->
+            when (apksPath.size) {
+                0 -> {
+                    isSuccess = false
+                    out.add(log { "$tmpApkPath is empty." })
+                }
+
+                1 -> {
+                    Pm.install(userId = userId, src = apksPath.first()).also { result ->
+                        isSuccess = isSuccess && result.isSuccess
+                        out.addAll(result.out)
+                    }
+                }
+
+                else -> {
+                    var pmSession = ""
+                    Pm.Install.create(userId = userId).also { result ->
+                        if (result.isSuccess) pmSession = result.outString
+                    }
+                    if (pmSession.isNotEmpty()) {
+                        out.add(log { "Install session: $pmSession." })
+                    } else {
+                        isSuccess = false
+                        out.add(log { "Failed to get install session." })
+                    }
+
+                    apksPath.forEach { apkPath ->
+                        Pm.Install.write(session = pmSession, srcName = PathUtil.getFileName(apkPath), src = apkPath).also { result ->
+                            isSuccess = isSuccess && result.isSuccess
+                            out.addAll(result.out)
+                        }
+                    }
+
+                    Pm.Install.commit(pmSession).also { result ->
+                        isSuccess = isSuccess && result.isSuccess
+                        out.addAll(result.out)
+                    }
+                }
+            }
+        }
+        return isSuccess
+    }
+
     suspend fun restoreApk(userId: Int, p: PackageEntity, t: TaskDetailPackageEntity, srcDir: String): ShellResult = run {
         log { "Restoring apk..." }
 
@@ -183,47 +229,7 @@ class PackagesRestoreUtil @Inject constructor(
                 }
 
                 // Install apks
-                rootService.listFilePaths(tmpApkPath).also { apksPath ->
-                    when (apksPath.size) {
-                        0 -> {
-                            isSuccess = false
-                            out.add(log { "$tmpApkPath is empty." })
-                        }
-
-                        1 -> {
-                            Pm.install(userId = userId, src = apksPath.first()).also { result ->
-                                isSuccess = isSuccess && result.isSuccess
-                                out.addAll(result.out)
-                            }
-                        }
-
-                        else -> {
-                            var pmSession = ""
-                            Pm.Install.create(userId = userId).also { result ->
-                                if (result.isSuccess) pmSession = result.outString
-                            }
-                            if (pmSession.isNotEmpty()) {
-                                out.add(log { "Install session: $pmSession." })
-
-                            } else {
-                                isSuccess = false
-                                out.add(log { "Failed to get install session." })
-                            }
-
-                            apksPath.forEach { apkPath ->
-                                Pm.Install.write(session = pmSession, srcName = PathUtil.getFileName(apkPath), src = apkPath).also { result ->
-                                    isSuccess = isSuccess && result.isSuccess
-                                    out.addAll(result.out)
-                                }
-                            }
-
-                            Pm.Install.commit(pmSession).also { result ->
-                                isSuccess = isSuccess && result.isSuccess
-                                out.addAll(result.out)
-                            }
-                        }
-                    }
-                }
+                isSuccess = installApksFromDir(userId = userId, packageName = packageName, tmpApkPath = tmpApkPath, out = out) && isSuccess
                 rootService.deleteRecursively(tmpApkPath)
 
                 // Check the installation again.
@@ -241,6 +247,64 @@ class PackagesRestoreUtil @Inject constructor(
         }
 
         ShellResult(code = if (isSuccess) 0 else -1, input = listOf(), out = out)
+    }
+
+    private fun buildRestoreExclusionList(packageName: String, dataType: DataType): List<String> {
+        val exclusionList = mutableListOf<String>()
+        when (dataType) {
+            DataType.PACKAGE_USER, DataType.PACKAGE_USER_DE, DataType.PACKAGE_DATA, DataType.PACKAGE_OBB, DataType.PACKAGE_MEDIA -> {
+                val folders = listOf(".ota", "cache", "lib", "code_cache", "no_backup")
+                exclusionList.addAll(folders.map { "${SymbolUtil.QUOTE}$packageName/$it${SymbolUtil.QUOTE}" })
+                if (dataType == DataType.PACKAGE_DATA || dataType == DataType.PACKAGE_OBB || dataType == DataType.PACKAGE_MEDIA) {
+                    exclusionList.add("${SymbolUtil.QUOTE}Backup_${SymbolUtil.QUOTE}*")
+                }
+            }
+
+            else -> {}
+        }
+        return exclusionList
+    }
+
+    private suspend fun restoreDataSELinuxAndOwnership(
+        userId: Int,
+        uid: Int,
+        dataType: DataType,
+        dstDir: String,
+        dst: String,
+        pathContext: String,
+        out: MutableList<String>,
+    ): Boolean {
+        var isSuccess = true
+        var gid: UInt = uid.toUInt()
+        if (dataType == DataType.PACKAGE_DATA || dataType == DataType.PACKAGE_OBB || dataType == DataType.PACKAGE_MEDIA) {
+            val (_, pathGid) = rootService.getUidGid(dataType.srcDir(userId))
+            gid = pathGid
+        }
+        SELinux.chown(uid = uid.toUInt(), gid = gid, path = dst).also { result ->
+            isSuccess = isSuccess && result.isSuccess
+            out.addAll(result.out)
+        }
+        if (pathContext.isNotEmpty()) {
+            SELinux.chcon(context = pathContext, path = dst).also { result ->
+                isSuccess = isSuccess && result.isSuccess
+                out.addAll(result.out)
+            }
+        } else {
+            val parentContext: String
+            SELinux.getContext(dstDir).also { result ->
+                parentContext = if (result.isSuccess) result.outString.replace("system_data_file", "app_data_file") else ""
+            }
+            if (parentContext.isNotEmpty()) {
+                SELinux.chcon(context = parentContext, path = dst).also { result ->
+                    isSuccess = isSuccess && result.isSuccess
+                    out.addAll(result.out)
+                }
+            } else {
+                isSuccess = false
+                out.add(log { "Failed to restore context: $dst" })
+            }
+        }
+        return isSuccess
     }
 
     /**
@@ -270,21 +334,7 @@ class PackagesRestoreUtil @Inject constructor(
                     val sizeBytes = rootService.calculateSize(src)
                     t.updateInfo(dataType = dataType, state = OperationState.PROCESSING, bytes = sizeBytes)
                     // Generate exclusion items.
-                    val exclusionList = mutableListOf<String>()
-                    when (dataType) {
-                        DataType.PACKAGE_USER, DataType.PACKAGE_USER_DE, DataType.PACKAGE_DATA, DataType.PACKAGE_OBB, DataType.PACKAGE_MEDIA -> {
-                            // Exclude cache
-                            val folders = listOf(".ota", "cache", "lib", "code_cache", "no_backup")
-                            exclusionList.addAll(folders.map { "${SymbolUtil.QUOTE}$packageName/$it${SymbolUtil.QUOTE}" })
-                            if (dataType == DataType.PACKAGE_DATA || dataType == DataType.PACKAGE_OBB || dataType == DataType.PACKAGE_MEDIA) {
-                                // Exclude Backup_*
-                                exclusionList.add("${SymbolUtil.QUOTE}Backup_${SymbolUtil.QUOTE}*")
-                            }
-
-                        }
-
-                        else -> {}
-                    }
+                    val exclusionList = buildRestoreExclusionList(packageName, dataType)
                     log { "ExclusionList: $exclusionList." }
 
                     // Get the SELinux context of the path.
@@ -309,35 +359,15 @@ class PackagesRestoreUtil @Inject constructor(
                     }
 
                     // Restore SELinux context.
-                    var gid: UInt = uid.toUInt()
-                    if (dataType == DataType.PACKAGE_DATA || dataType == DataType.PACKAGE_OBB || dataType == DataType.PACKAGE_MEDIA) {
-                        val (_, pathGid) = rootService.getUidGid(dataType.srcDir(userId))
-                        gid = pathGid
-                    }
-                    SELinux.chown(uid = uid.toUInt(), gid = gid, path = dst).also { result ->
-                        isSuccess = isSuccess && result.isSuccess
-                        out.addAll(result.out)
-                    }
-                    if (pathContext.isNotEmpty()) {
-                        SELinux.chcon(context = pathContext, path = dst).also { result ->
-                            isSuccess = isSuccess && result.isSuccess
-                            out.addAll(result.out)
-                        }
-                    } else {
-                        val parentContext: String
-                        SELinux.getContext(dstDir).also { result ->
-                            parentContext = if (result.isSuccess) result.outString.replace("system_data_file", "app_data_file") else ""
-                        }
-                        if (parentContext.isNotEmpty()) {
-                            SELinux.chcon(context = parentContext, path = dst).also { result ->
-                                isSuccess = isSuccess && result.isSuccess
-                                out.addAll(result.out)
-                            }
-                        } else {
-                            isSuccess = false
-                            out.add(log { "Failed to restore context: $dst" })
-                        }
-                    }
+                    isSuccess = restoreDataSELinuxAndOwnership(
+                        userId = userId,
+                        uid = uid,
+                        dataType = dataType,
+                        dstDir = dstDir,
+                        dst = dst,
+                        pathContext = pathContext,
+                        out = out,
+                    ) && isSuccess
 
                 } else {
                     if (dataType == DataType.PACKAGE_USER) {
@@ -471,5 +501,126 @@ class PackagesRestoreUtil @Inject constructor(
                 }
             }
         }
+    }
+
+    suspend fun streamRestore(
+        client: StreamingCloudClient,
+        userId: Int,
+        p: PackageEntity,
+        t: TaskDetailPackageEntity,
+        dataType: DataType,
+        remoteSrcDir: String,
+    ) = run {
+        val packageName = p.packageName
+        val ct = p.indexInfo.compressionType
+        val remoteSrc = packageRepository.getArchiveDst(dstDir = remoteSrcDir, dataType = dataType, ct = ct)
+
+        if (p.getDataSelected(dataType).not()) {
+            t.updateInfo(dataType = dataType, state = OperationState.SKIP)
+            return@run
+        }
+
+        if (client.exists(remoteSrc).not()) {
+            if (dataType == DataType.PACKAGE_USER || dataType == DataType.PACKAGE_APK) {
+                t.updateInfo(dataType = dataType, state = OperationState.ERROR, log = log { "Failed to connect to cloud or file not exist: $remoteSrc" })
+            } else {
+                t.updateInfo(dataType = dataType, state = OperationState.SKIP, log = log { "Failed to connect to cloud or file not exist, skip: $remoteSrc" })
+            }
+            return@run
+        }
+
+        val remoteSize = client.size(remoteSrc)
+        val out = mutableListOf<String>()
+        var isSuccess = false
+        var flag = true
+        var progress = 0.0
+
+        t.updateInfo(dataType = dataType, state = OperationState.DOWNLOADING, bytes = remoteSize)
+        with(CoroutineScope(coroutineContext)) {
+            launch {
+                while (flag) {
+                    t.updateInfo(dataType = dataType, content = progress.formatSize())
+                    delay(500)
+                }
+            }
+        }
+
+        if (dataType == DataType.PACKAGE_APK) {
+            val tmpApkPath = pathUtil.getTmpApkPath(packageName = packageName)
+            rootService.deleteRecursively(tmpApkPath)
+            rootService.mkdirs(tmpApkPath)
+            val cmd = Tar.buildDecompressStdinCommand(dst = tmpApkPath, extra = ct.decompressPara)
+            runCatching {
+                client.downloadStream(
+                    srcFilePath = remoteSrc,
+                    onDownloading = { written, _ -> progress = written.toDouble() },
+                ) { inStream ->
+                    val res = rootService.streamInputCommand(cmd) { procOut ->
+                        inStream.copyTo(procOut, 64 * 1024)
+                    }
+                    out.addAll(res.out)
+                    res.isSuccess
+                }
+                isSuccess = installApksFromDir(userId = userId, packageName = packageName, tmpApkPath = tmpApkPath, out = out)
+                if (rootService.queryInstalled(packageName = packageName, userId = userId).not()) {
+                    isSuccess = false
+                    out.add(log { "Not installed: $packageName." })
+                }
+            }.onFailure {
+                isSuccess = false
+                out.add(log { it.localizedMessage ?: it.javaClass.simpleName })
+            }
+            rootService.deleteRecursively(tmpApkPath)
+        } else {
+            val uid = rootService.getPackageUid(packageName = packageName, userId = userId)
+            if (uid == -1) {
+                isSuccess = false
+                out.add(log { "Failed to get uid of $packageName." })
+            } else {
+                val dstDir = packageRepository.getDataSrcDir(dataType, userId)
+                val dst = packageRepository.getDataSrc(dstDir, packageName)
+                val exclusionList = buildRestoreExclusionList(packageName, dataType)
+                val pathContext = SELinux.getContext(path = dst).let { if (it.isSuccess) it.outString else "" }
+                val cmd = Tar.buildDecompressStdinCommand(
+                    exclusionList = exclusionList,
+                    clear = if (context.readCleanRestoring().first()) "--recursive-unlink" else "",
+                    m = true,
+                    dst = dstDir,
+                    extra = ct.decompressPara,
+                )
+                runCatching {
+                    client.downloadStream(
+                        srcFilePath = remoteSrc,
+                        onDownloading = { written, _ -> progress = written.toDouble() },
+                    ) { inStream ->
+                        val res = rootService.streamInputCommand(cmd) { procOut ->
+                            inStream.copyTo(procOut, 64 * 1024)
+                        }
+                        out.addAll(res.out)
+                        res.isSuccess
+                    }
+                    isSuccess = restoreDataSELinuxAndOwnership(
+                        userId = userId,
+                        uid = uid,
+                        dataType = dataType,
+                        dstDir = dstDir,
+                        dst = dst,
+                        pathContext = pathContext,
+                        out = out,
+                    )
+                }.onFailure {
+                    isSuccess = false
+                    out.add(log { it.localizedMessage ?: it.javaClass.simpleName })
+                }
+            }
+        }
+
+        flag = false
+        t.updateInfo(
+            dataType = dataType,
+            state = if (isSuccess) OperationState.DONE else OperationState.ERROR,
+            log = out.toLineString(),
+            content = progress.formatSize(),
+        )
     }
 }

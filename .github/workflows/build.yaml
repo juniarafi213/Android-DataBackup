@@ -51,19 +51,25 @@ jobs:
       - name: Check build-logic
         run: ./gradlew check -p build-logic
 
-      - name: Decode store file
+      - name: Decode or generate store file
         env:
             STORE_FILE: ${{ secrets.STORE_FILE }}
             ENCODED_STRING: ${{ secrets.STORE_BASE64 }}
-        run: echo $ENCODED_STRING | base64 -di > "./app/${STORE_FILE}"
+        run: |
+          if [ -n "$ENCODED_STRING" ] && [ -n "$STORE_FILE" ]; then
+            echo $ENCODED_STRING | base64 -di > "./app/${STORE_FILE}"
+          else
+            echo "No signing secret found; generating temporary release keystore."
+            keytool -genkeypair -v -keystore ./app/temp-release.jks -alias databackup -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=DataBackup,O=Local,C=ID"
+          fi
 
       - name: Build with gradle
         id: gradle
         env:
-          STORE_FILE: ${{ secrets.STORE_FILE }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          STORE_FILE: ${{ secrets.STORE_FILE || 'temp-release.jks' }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'android' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'databackup' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'android' }}
           BUILD_ALPHA: ${{ github.event.inputs.Alpha }}
           BUILD_PREMIUM: ${{ github.event.inputs.Premium }}
           BUILD_FOSS: ${{ github.event.inputs.Foss }}

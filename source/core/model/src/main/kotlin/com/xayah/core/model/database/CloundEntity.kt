@@ -29,6 +29,10 @@ data class WebDAVExtra(
     val insecure: Boolean,
 )
 
+data class UsbSsdExtra(
+    val port: Int = 29481,
+)
+
 @Entity
 data class CloudEntity(
     @PrimaryKey var name: String,

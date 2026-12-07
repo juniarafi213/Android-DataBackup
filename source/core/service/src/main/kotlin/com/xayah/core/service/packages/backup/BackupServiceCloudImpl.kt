@@ -16,6 +16,7 @@ import com.xayah.core.model.database.TaskDetailPackageEntity
 import com.xayah.core.model.database.TaskEntity
 import com.xayah.core.model.util.get
 import com.xayah.core.network.client.CloudClient
+import com.xayah.core.network.client.StreamingCloudClient
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.service.util.CommonBackupUtil
 import com.xayah.core.service.util.PackagesBackupUtil
@@ -83,13 +84,22 @@ internal class BackupServiceCloudImpl @Inject constructor() : AbstractBackupServ
 
     override suspend fun backup(type: DataType, p: PackageEntity, r: PackageEntity?, t: TaskDetailPackageEntity, dstDir: String) {
         val remoteAppDir = getRemoteAppDir(p.archivesRelativeDir)
-        val result = if (type == DataType.PACKAGE_APK) {
-            mPackagesBackupUtil.backupApk(p = p, t = t, r = r, dstDir = dstDir)
+        val streamingClient = mClient as? StreamingCloudClient
+        if (streamingClient != null) {
+            if (type == DataType.PACKAGE_APK) {
+                mPackagesBackupUtil.streamBackupApk(client = streamingClient, p = p, r = r, t = t, remoteDstDir = remoteAppDir)
+            } else {
+                mPackagesBackupUtil.streamBackupData(client = streamingClient, p = p, t = t, r = r, dataType = type, remoteDstDir = remoteAppDir)
+            }
         } else {
-            mPackagesBackupUtil.backupData(p = p, t = t, r = r, dataType = type, dstDir = dstDir)
-        }
-        if (result.isSuccess && t.get(type).state != OperationState.SKIP) {
-            mPackagesBackupUtil.upload(client = mClient, p = p, t = t, dataType = type, srcDir = dstDir, dstDir = remoteAppDir)
+            val result = if (type == DataType.PACKAGE_APK) {
+                mPackagesBackupUtil.backupApk(p = p, t = t, r = r, dstDir = dstDir)
+            } else {
+                mPackagesBackupUtil.backupData(p = p, t = t, r = r, dataType = type, dstDir = dstDir)
+            }
+            if (result.isSuccess && t.get(type).state != OperationState.SKIP) {
+                mPackagesBackupUtil.upload(client = mClient, p = p, t = t, dataType = type, srcDir = dstDir, dstDir = remoteAppDir)
+            }
         }
         t.update(dataType = type, progress = 1f)
         t.update(processingIndex = t.processingIndex + 1)
@@ -99,7 +109,7 @@ internal class BackupServiceCloudImpl @Inject constructor() : AbstractBackupServ
         mCloudRepo.upload(client = mClient, src = path, dstDir = getRemoteAppDir(archivesRelativeDir))
     }
 
-    override suspend fun onItselfSaved(path: String, entity: ProcessingInfoEntity) {
+    private suspend fun uploadWithProgress(path: String, dstDir: String, entity: ProcessingInfoEntity) {
         entity.update(state = OperationState.UPLOADING)
         var flag = true
         var progress = 0f
@@ -111,47 +121,23 @@ internal class BackupServiceCloudImpl @Inject constructor() : AbstractBackupServ
                 }
             }
         }
-        mCloudRepo.upload(client = mClient, src = path, dstDir = mRemotePath, onUploading = { read, total -> progress = read.toFloat() / total }).apply {
+        mCloudRepo.upload(client = mClient, src = path, dstDir = dstDir, onUploading = { read, total -> progress = read.toFloat() / total }).apply {
             entity.update(state = if (isSuccess) OperationState.DONE else OperationState.ERROR, log = if (isSuccess) null else outString, content = "100%")
         }
         flag = false
     }
 
-    override suspend fun onIconsSaved(path: String, entity: ProcessingInfoEntity) {
-        entity.update(state = OperationState.UPLOADING)
-        var flag = true
-        var progress = 0f
-        with(CoroutineScope(coroutineContext)) {
-            launch {
-                while (flag) {
-                    entity.update(content = "${(progress * 100).toInt()}%")
-                    delay(500)
-                }
-            }
-        }
-        mCloudRepo.upload(client = mClient, src = path, dstDir = mRemoteConfigsDir, onUploading = { read, total -> progress = read.toFloat() / total }).apply {
-            entity.update(state = if (isSuccess) OperationState.DONE else OperationState.ERROR, log = if (isSuccess) null else outString, content = "100%")
-        }
-        flag = false
-    }
+    override suspend fun onItselfSaved(path: String, entity: ProcessingInfoEntity) =
+        uploadWithProgress(path = path, dstDir = mRemotePath, entity = entity)
 
-    override suspend fun onConfigsSaved(path: String, entity: ProcessingInfoEntity) {
-        entity.update(state = OperationState.UPLOADING)
-        var flag = true
-        var progress = 0f
-        with(CoroutineScope(coroutineContext)) {
-            launch {
-                while (flag) {
-                    entity.update(content = "${(progress * 100).toInt()}%")
-                    delay(500)
-                }
-            }
-        }
-        mCloudRepo.upload(client = mClient, src = path, dstDir = mRemoteConfigsDir, onUploading = { read, total -> progress = read.toFloat() / total }).apply {
-            entity.update(state = if (isSuccess) OperationState.DONE else OperationState.ERROR, log = if (isSuccess) null else outString, content = "100%")
-        }
-        flag = false
-    }
+    override suspend fun onIconsSaved(path: String, entity: ProcessingInfoEntity) =
+        uploadWithProgress(path = path, dstDir = mRemoteConfigsDir, entity = entity)
+
+    override suspend fun onConfigsSaved(path: String, entity: ProcessingInfoEntity) =
+        uploadWithProgress(path = path, dstDir = mRemoteConfigsDir, entity = entity)
+
+    override suspend fun onSystemAccountsSaved(path: String, entity: ProcessingInfoEntity) =
+        uploadWithProgress(path = path, dstDir = mRemoteConfigsDir, entity = entity)
 
     override suspend fun clear() {
         mRootService.deleteRecursively(mRootDir)

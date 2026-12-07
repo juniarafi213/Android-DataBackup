@@ -14,6 +14,7 @@ import com.xayah.core.model.database.ProcessingInfoEntity
 import com.xayah.core.model.database.TaskDetailMediaEntity
 import com.xayah.core.model.database.TaskEntity
 import com.xayah.core.network.client.CloudClient
+import com.xayah.core.network.client.StreamingCloudClient
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.service.util.CommonBackupUtil
 import com.xayah.core.service.util.MediumBackupUtil
@@ -81,10 +82,14 @@ internal class BackupServiceCloudImpl @Inject constructor() : AbstractBackupServ
 
     override suspend fun backup(m: MediaEntity, r: MediaEntity?, t: TaskDetailMediaEntity, dstDir: String) {
         val remoteFileDir = getRemoteFileDir(m.archivesRelativeDir)
-
-        val result = mMediumBackupUtil.backupMedia(m = m, t = t, r = r, dstDir = dstDir)
-        if (result.isSuccess && t.mediaInfo.state != OperationState.SKIP) {
-            mMediumBackupUtil.upload(client = mClient, m = m, t = t, srcDir = dstDir, dstDir = remoteFileDir)
+        val streamingClient = mClient as? StreamingCloudClient
+        if (streamingClient != null) {
+            mMediumBackupUtil.streamBackupMedia(client = streamingClient, m = m, t = t, r = r, remoteDstDir = remoteFileDir)
+        } else {
+            val result = mMediumBackupUtil.backupMedia(m = m, t = t, r = r, dstDir = dstDir)
+            if (result.isSuccess && t.mediaInfo.state != OperationState.SKIP) {
+                mMediumBackupUtil.upload(client = mClient, m = m, t = t, srcDir = dstDir, dstDir = remoteFileDir)
+            }
         }
         t.update(progress = 1f)
         t.update(processingIndex = t.processingIndex + 1)

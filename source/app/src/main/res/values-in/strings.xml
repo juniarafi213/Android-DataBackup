@@ -388,4 +388,10 @@
     <string name="args_apps_restored_and_failed">%1$s aplikasi dipulihkan, %2$s gagal</string>
     <string name="args_files_backed_up_and_failed">%1$s aplikasi dipulihkan, %2$s gagal</string>
     <string name="args_files_restored_and_failed">%1$s file dipulihkan, %2$s gagal</string>
+    <string name="usb_ssd_setup">Pengaturan USB SSD (Laptop)</string>
+    <string name="usb_ssd_token">Token (opsional)</string>
+    <string name="backup_system_accounts">Cadangkan akun sistem</string>
+    <string name="backup_system_accounts_desc">Cadangkan database akun sistem Android (accounts_ce.db / accounts_de.db) dengan root</string>
+    <string name="restore_system_accounts">Pulihkan akun sistem</string>
+    <string name="restore_system_accounts_desc">Pulihkan database akun sistem Android, perlu segera mulai ulang setelah pemulihan agar berlaku</string>
 </resources>

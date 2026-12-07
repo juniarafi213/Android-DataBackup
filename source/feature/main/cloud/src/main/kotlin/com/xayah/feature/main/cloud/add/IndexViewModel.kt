@@ -13,6 +13,7 @@ import com.xayah.core.model.database.CloudEntity
 import com.xayah.core.model.database.FTPExtra
 import com.xayah.core.model.database.SFTPExtra
 import com.xayah.core.model.database.SMBExtra
+import com.xayah.core.model.database.UsbSsdExtra
 import com.xayah.core.model.database.WebDAVExtra
 import com.xayah.core.network.client.getCloud
 import com.xayah.core.ui.material3.SnackbarDuration
@@ -137,6 +138,22 @@ class IndexViewModel @Inject constructor(
                 password = password,
                 extra = extra,
                 remote = remote,
+            )
+        )
+    }
+
+    suspend fun updateUsbSsdEntity(name: String, remote: String, url: String, port: String, token: String) {
+        val parsedPort = port.toIntOrNull() ?: 29481
+        val extra = GsonUtil().toJson(UsbSsdExtra(port = parsedPort))
+        emitIntent(
+            IndexUiIntent.UpdateEntity(
+                name = name,
+                type = CloudType.USB_SSD,
+                url = url,
+                username = "usb@$url:$parsedPort",
+                password = token,
+                extra = extra,
+                remote = remote.ifBlank { "." },
             )
         )
     }

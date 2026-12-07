@@ -13,6 +13,7 @@ import com.xayah.core.model.database.PackageEntity
 import com.xayah.core.model.database.TaskDetailPackageEntity
 import com.xayah.core.model.database.TaskEntity
 import com.xayah.core.network.client.CloudClient
+import com.xayah.core.network.client.StreamingCloudClient
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.service.util.CommonBackupUtil
 import com.xayah.core.service.util.PackagesRestoreUtil
@@ -69,16 +70,43 @@ internal class RestoreServiceCloudImpl @Inject constructor() : AbstractRestoreSe
 
     override suspend fun restore(type: DataType, userId: Int, p: PackageEntity, t: TaskDetailPackageEntity, srcDir: String) {
         val remoteAppDir = getRemoteAppDir(p.archivesRelativeDir)
-        mPackagesRestoreUtil.download(client = mClient, p = p, t = t, dataType = type, srcDir = remoteAppDir, dstDir = srcDir) { mP, mT, _, mPath ->
-            if (type == DataType.PACKAGE_APK) {
-                mPackagesRestoreUtil.restoreApk(userId = userId, p = mP, t = mT, srcDir = mPath)
-            } else {
-                mPackagesRestoreUtil.restoreData(userId = userId, p = mP, t = mT, dataType = type, srcDir = mPath)
+        val streamingClient = mClient as? StreamingCloudClient
+        if (streamingClient != null) {
+            mPackagesRestoreUtil.streamRestore(client = streamingClient, userId = userId, p = p, t = t, dataType = type, remoteSrcDir = remoteAppDir)
+        } else {
+            mPackagesRestoreUtil.download(client = mClient, p = p, t = t, dataType = type, srcDir = remoteAppDir, dstDir = srcDir) { mP, mT, _, mPath ->
+                if (type == DataType.PACKAGE_APK) {
+                    mPackagesRestoreUtil.restoreApk(userId = userId, p = mP, t = mT, srcDir = mPath)
+                } else {
+                    mPackagesRestoreUtil.restoreData(userId = userId, p = mP, t = mT, dataType = type, srcDir = mPath)
+                }
             }
         }
 
         t.update(dataType = type, progress = 1f)
         t.update(processingIndex = t.processingIndex + 1)
+    }
+
+    override suspend fun restoreSystemAccounts(): Boolean {
+        val remoteSrc = mCommonBackupUtil.getSystemAccountsDst(mRemoteConfigsDir)
+        if (mClient.exists(remoteSrc).not()) {
+            log { "No remote system accounts archive found at $remoteSrc, skip." }
+            return true
+        }
+        var restored = false
+        val downloadRes = mCloudRepo.download(
+            client = mClient,
+            src = remoteSrc,
+            dstDir = mConfigsDir,
+        ) {
+            restored = mCommonBackupUtil.restoreSystemAccounts(mConfigsDir).isSuccess
+        }
+        return downloadRes.isSuccess && restored
+    }
+
+    override suspend fun clear() {
+        mRootService.deleteRecursively(mRootDir)
+        mClient.disconnect()
     }
 
     @Inject

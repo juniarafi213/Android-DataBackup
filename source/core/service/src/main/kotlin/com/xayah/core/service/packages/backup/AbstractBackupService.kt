@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import com.xayah.core.common.util.toLineString
 import com.xayah.core.datastore.readBackupConfigs
 import com.xayah.core.datastore.readBackupItself
+import com.xayah.core.datastore.readBackupSystemAccounts
 import com.xayah.core.datastore.readKillAppOption
 import com.xayah.core.datastore.readResetBackupList
 import com.xayah.core.datastore.saveLastBackupTime
@@ -102,6 +103,7 @@ internal abstract class AbstractBackupService : AbstractPackagesService() {
     protected open suspend fun onConfigSaved(path: String, archivesRelativeDir: String) {}
     protected open suspend fun onItselfSaved(path: String, entity: ProcessingInfoEntity) {}
     protected open suspend fun onConfigsSaved(path: String, entity: ProcessingInfoEntity) {}
+    protected open suspend fun onSystemAccountsSaved(path: String, entity: ProcessingInfoEntity) {}
     protected open suspend fun onIconsSaved(path: String, entity: ProcessingInfoEntity) {}
     protected open suspend fun clear() {}
 
@@ -261,6 +263,19 @@ internal abstract class AbstractBackupService : AbstractPackagesService() {
                         out.add(result.outString)
                         if (result.isSuccess) {
                             onConfigsSaved(path = mCommonBackupUtil.getConfigsDst(mConfigsDir), entity = entity)
+                        }
+                    }
+                }
+                if (mContext.readBackupSystemAccounts().first()) {
+                    log { "Backup system accounts enabled." }
+                    mCommonBackupUtil.backupSystemAccounts(dstDir = mConfigsDir).also { result ->
+                        if (result.isSuccess.not()) {
+                            isSuccess = false
+                        }
+                        out.add(result.outString)
+                        val accountsDst = mCommonBackupUtil.getSystemAccountsDst(mConfigsDir)
+                        if (result.isSuccess && mRootService.exists(accountsDst)) {
+                            onSystemAccountsSaved(path = accountsDst, entity = entity)
                         }
                     }
                 }

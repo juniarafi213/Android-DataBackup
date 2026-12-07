@@ -6,13 +6,16 @@ import com.xayah.core.data.repository.CloudRepository
 import com.xayah.core.data.repository.MediaRepository
 import com.xayah.core.database.dao.TaskDao
 import com.xayah.core.datastore.readCompressionLevel
+import com.xayah.core.datastore.readCompressionTest
 import com.xayah.core.datastore.readFollowSymlinks
 import com.xayah.core.model.DataType
 import com.xayah.core.model.OperationState
 import com.xayah.core.model.database.MediaEntity
 import com.xayah.core.model.database.TaskDetailMediaEntity
+import com.xayah.core.model.util.formatSize
 import com.xayah.core.model.util.getCompressPara
 import com.xayah.core.network.client.CloudClient
+import com.xayah.core.network.client.StreamingCloudClient
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.util.LogUtil
 import com.xayah.core.util.PathUtil
@@ -140,5 +143,89 @@ class MediumBackupUtil @Inject constructor(
             flag = false
             t.updateInfo(state = if (isSuccess) OperationState.DONE else OperationState.ERROR, log = t.getLog() + "\n${outString}", content = "100%")
         }
+    }
+
+    suspend fun streamBackupMedia(
+        client: StreamingCloudClient,
+        m: MediaEntity,
+        t: TaskDetailMediaEntity,
+        r: MediaEntity?,
+        remoteDstDir: String,
+    ): ShellResult = run {
+        log { "Streaming ${DataType.MEDIA_MEDIA.type}..." }
+        val ct = m.indexInfo.compressionType
+        val remoteDst = mediaRepository.getArchiveDst(dstDir = remoteDstDir, ct = ct)
+        val out = mutableListOf<String>()
+        val src = m.path
+        val srcDir = PathUtil.getParentPath(src)
+
+        if (rootService.exists(src).not()) {
+            out.add(log { "Not exist: $src" })
+            t.updateInfo(state = OperationState.ERROR, log = out.toLineString())
+            return@run ShellResult(code = -1, input = listOf(), out = out)
+        }
+
+        val sizeBytes = rootService.calculateSize(src)
+        t.updateInfo(state = OperationState.PROCESSING, bytes = sizeBytes)
+        val remoteSize = client.size(remoteDst)
+        if (remoteSize > 0 && sizeBytes == r?.getDataBytes()) {
+            out.add(log { "Data has not changed." })
+            m.setDataBytes(sizeBytes)
+            m.setDisplayBytes(remoteSize)
+            t.updateInfo(state = OperationState.SKIP, log = out.toLineString())
+            return@run ShellResult(code = 0, input = listOf(), out = out)
+        }
+
+        val cmd = Tar.buildCompressStdoutCommand(
+            exclusionList = listOf(),
+            h = if (context.readFollowSymlinks().first()) "-h" else "",
+            srcDir = srcDir,
+            src = PathUtil.getFileName(src),
+            extra = ct.getCompressPara(context.readCompressionLevel().first()),
+        )
+        val verify = context.readCompressionTest().first()
+        var isSuccess = false
+        var flag = true
+        var transferred = 0L
+
+        t.updateInfo(state = OperationState.UPLOADING, bytes = sizeBytes)
+        with(CoroutineScope(coroutineContext)) {
+            launch {
+                while (flag) {
+                    t.updateInfo(content = transferred.toDouble().formatSize())
+                    delay(500)
+                }
+            }
+        }
+
+        runCatching {
+            client.uploadStream(
+                dstFilePath = remoteDst,
+                verify = verify,
+                compression = ct.type,
+                totalBytes = sizeBytes,
+                onUploading = { read, _ -> transferred = read },
+            ) { outStream ->
+                val result = rootService.streamOutputCommand(cmd) { input ->
+                    input.copyTo(outStream, 64 * 1024)
+                }
+                out.addAll(result.out)
+                result.isSuccess
+            }
+            isSuccess = true
+            m.setDataBytes(sizeBytes)
+            m.setDisplayBytes(client.size(remoteDst))
+        }.onFailure {
+            isSuccess = false
+            out.add(log { it.localizedMessage ?: it.javaClass.simpleName })
+        }
+
+        flag = false
+        t.updateInfo(
+            state = if (isSuccess) OperationState.DONE else OperationState.ERROR,
+            log = out.toLineString(),
+            content = transferred.toDouble().formatSize(),
+        )
+        ShellResult(code = if (isSuccess) 0 else -1, input = listOf(cmd), out = out)
     }
 }

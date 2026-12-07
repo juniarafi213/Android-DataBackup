@@ -7,6 +7,7 @@ import com.xayah.core.data.repository.CloudRepository
 import com.xayah.core.data.repository.PackageRepository
 import com.xayah.core.database.dao.TaskDao
 import com.xayah.core.datastore.readCompressionLevel
+import com.xayah.core.datastore.readCompressionTest
 import com.xayah.core.datastore.readFollowSymlinks
 import com.xayah.core.datastore.readSelectionType
 import com.xayah.core.model.CompressionType
@@ -15,8 +16,10 @@ import com.xayah.core.model.OperationState
 import com.xayah.core.model.SelectionType
 import com.xayah.core.model.database.PackageEntity
 import com.xayah.core.model.database.TaskDetailPackageEntity
+import com.xayah.core.model.util.formatSize
 import com.xayah.core.model.util.getCompressPara
 import com.xayah.core.network.client.CloudClient
+import com.xayah.core.network.client.StreamingCloudClient
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.util.IconRelativeDir
 import com.xayah.core.util.LogUtil
@@ -266,6 +269,25 @@ class PackagesBackupUtil @Inject constructor(
         ShellResult(code = if (isSuccess) 0 else -1, input = listOf(), out = out)
     }
 
+    private fun buildDataExclusionList(packageName: String, dataType: DataType): List<String> {
+        val exclusionList = mutableListOf<String>()
+        when (dataType) {
+            DataType.PACKAGE_USER, DataType.PACKAGE_USER_DE -> {
+                val folders = listOf(".ota", "cache", "lib", "code_cache", "no_backup")
+                exclusionList.addAll(folders.map { "${SymbolUtil.QUOTE}$packageName/$it${SymbolUtil.QUOTE}" })
+            }
+
+            DataType.PACKAGE_DATA, DataType.PACKAGE_OBB, DataType.PACKAGE_MEDIA -> {
+                val folders = listOf("cache")
+                exclusionList.addAll(folders.map { "${SymbolUtil.QUOTE}$packageName/$it${SymbolUtil.QUOTE}" })
+                exclusionList.add("${SymbolUtil.QUOTE}Backup_${SymbolUtil.QUOTE}*")
+            }
+
+            else -> {}
+        }
+        return exclusionList
+    }
+
     /**
      * Package data: USER, USER_DE, DATA, OBB, MEDIA
      */
@@ -302,24 +324,7 @@ class PackagesBackupUtil @Inject constructor(
             }
 
             // Generate exclusion items.
-            val exclusionList = mutableListOf<String>()
-            when (dataType) {
-                DataType.PACKAGE_USER, DataType.PACKAGE_USER_DE -> {
-                    // Exclude cache
-                    val folders = listOf(".ota", "cache", "lib", "code_cache", "no_backup")
-                    exclusionList.addAll(folders.map { "${SymbolUtil.QUOTE}$packageName/$it${SymbolUtil.QUOTE}" })
-                }
-
-                DataType.PACKAGE_DATA, DataType.PACKAGE_OBB, DataType.PACKAGE_MEDIA -> {
-                    // Exclude cache
-                    val folders = listOf("cache")
-                    exclusionList.addAll(folders.map { "${SymbolUtil.QUOTE}$packageName/$it${SymbolUtil.QUOTE}" })
-                    // Exclude Backup_*
-                    exclusionList.add("${SymbolUtil.QUOTE}Backup_${SymbolUtil.QUOTE}*")
-                }
-
-                else -> {}
-            }
+            val exclusionList = buildDataExclusionList(packageName, dataType)
             log { "ExclusionList: $exclusionList." }
 
             val sizeBytes = rootService.calculateSize(src)
@@ -406,5 +411,164 @@ class PackagesBackupUtil @Inject constructor(
             flag = false
             t.updateInfo(dataType = dataType, state = if (isSuccess) OperationState.DONE else OperationState.ERROR, log = t.getLog(dataType) + "\n${outString}", content = "100%")
         }
+    }
+
+    private suspend fun executeStreamUpload(
+        client: StreamingCloudClient,
+        p: PackageEntity,
+        t: TaskDetailPackageEntity,
+        dataType: DataType,
+        remoteDst: String,
+        sizeBytes: Long,
+        command: String,
+    ): ShellResult = run {
+        val ct = p.indexInfo.compressionType
+        val verify = context.readCompressionTest().first()
+        var isSuccess = false
+        val out = mutableListOf<String>()
+        var flag = true
+        var transferred = 0L
+
+        t.updateInfo(dataType = dataType, state = OperationState.UPLOADING, bytes = sizeBytes)
+        with(CoroutineScope(coroutineContext)) {
+            launch {
+                while (flag) {
+                    t.updateInfo(dataType = dataType, content = transferred.toDouble().formatSize())
+                    delay(500)
+                }
+            }
+        }
+
+        runCatching {
+            client.uploadStream(
+                dstFilePath = remoteDst,
+                verify = verify,
+                compression = ct.type,
+                totalBytes = sizeBytes,
+                onUploading = { read, _ -> transferred = read },
+            ) { outStream ->
+                val result = rootService.streamOutputCommand(command) { input ->
+                    input.copyTo(outStream, 64 * 1024)
+                }
+                out.addAll(result.out)
+                result.isSuccess
+            }
+            isSuccess = true
+            p.setDataBytes(dataType, sizeBytes)
+            p.setDisplayBytes(dataType, client.size(remoteDst))
+        }.onFailure {
+            isSuccess = false
+            out.add(log { it.localizedMessage ?: it.javaClass.simpleName })
+        }
+
+        flag = false
+        t.updateInfo(
+            dataType = dataType,
+            state = if (isSuccess) OperationState.DONE else OperationState.ERROR,
+            log = out.toLineString(),
+            content = transferred.toDouble().formatSize(),
+        )
+        ShellResult(code = if (isSuccess) 0 else -1, input = listOf(command), out = out)
+    }
+
+    suspend fun streamBackupApk(
+        client: StreamingCloudClient,
+        p: PackageEntity,
+        r: PackageEntity?,
+        t: TaskDetailPackageEntity,
+        remoteDstDir: String,
+    ): ShellResult = run {
+        log { "Streaming apk..." }
+        val dataType = DataType.PACKAGE_APK
+        val ct = p.indexInfo.compressionType
+        val remoteDst = packageRepository.getArchiveDst(dstDir = remoteDstDir, dataType = dataType, ct = ct)
+        val out = mutableListOf<String>()
+
+        if (p.getDataSelected(dataType).not()) {
+            t.updateInfo(dataType = dataType, state = OperationState.SKIP)
+            return@run ShellResult(code = 0, input = listOf(), out = out)
+        }
+
+        val srcDir = getPackageSourceDir(packageName = p.packageName, userId = p.userId)
+        if (srcDir.isEmpty()) {
+            out.add(log { "Failed to get apk path of ${p.packageName}." })
+            t.updateInfo(dataType = dataType, state = OperationState.ERROR, log = out.toLineString())
+            return@run ShellResult(code = -1, input = listOf(), out = out)
+        }
+
+        val sizeBytes = rootService.calculateSize(srcDir)
+        t.updateInfo(dataType = dataType, state = OperationState.PROCESSING, bytes = sizeBytes)
+        val remoteSize = client.size(remoteDst)
+        if (remoteSize > 0 && sizeBytes == r?.getDataBytes(dataType)) {
+            out.add(log { "Data has not changed." })
+            p.setDataBytes(dataType, sizeBytes)
+            p.setDisplayBytes(dataType, remoteSize)
+            t.updateInfo(dataType = dataType, state = OperationState.SKIP, log = out.toLineString())
+            return@run ShellResult(code = 0, input = listOf(), out = out)
+        }
+
+        val cmd = Tar.buildCompressInCurStdoutCommand(
+            cur = srcDir,
+            src = "./*.apk",
+            extra = ct.getCompressPara(context.readCompressionLevel().first()),
+        )
+        executeStreamUpload(client = client, p = p, t = t, dataType = dataType, remoteDst = remoteDst, sizeBytes = sizeBytes, command = cmd)
+    }
+
+    suspend fun streamBackupData(
+        client: StreamingCloudClient,
+        p: PackageEntity,
+        t: TaskDetailPackageEntity,
+        r: PackageEntity?,
+        dataType: DataType,
+        remoteDstDir: String,
+    ): ShellResult = run {
+        log { "Streaming ${dataType.type}..." }
+        val packageName = p.packageName
+        val ct = p.indexInfo.compressionType
+        val remoteDst = packageRepository.getArchiveDst(dstDir = remoteDstDir, dataType = dataType, ct = ct)
+        val out = mutableListOf<String>()
+        val srcDir = packageRepository.getDataSrcDir(dataType, p.userId)
+
+        if (p.getDataSelected(dataType).not()) {
+            t.updateInfo(dataType = dataType, state = OperationState.SKIP)
+            return@run ShellResult(code = 0, input = listOf(), out = out)
+        }
+
+        val src = packageRepository.getDataSrc(srcDir, packageName)
+        if (rootService.exists(src).not()) {
+            if (dataType == DataType.PACKAGE_USER) {
+                out.add(log { "Not exist: $src" })
+                t.updateInfo(dataType = dataType, state = OperationState.ERROR, log = out.toLineString())
+                return@run ShellResult(code = -1, input = listOf(), out = out)
+            } else {
+                out.add(log { "Not exist and skip: $src" })
+                t.updateInfo(dataType = dataType, state = OperationState.SKIP, log = out.toLineString())
+                return@run ShellResult(code = -2, input = listOf(), out = out)
+            }
+        }
+
+        val exclusionList = buildDataExclusionList(packageName, dataType)
+        log { "ExclusionList: $exclusionList." }
+
+        val sizeBytes = rootService.calculateSize(src)
+        t.updateInfo(dataType = dataType, state = OperationState.PROCESSING, bytes = sizeBytes)
+        val remoteSize = client.size(remoteDst)
+        if (remoteSize > 0 && sizeBytes == r?.getDataBytes(dataType)) {
+            out.add(log { "Data has not changed." })
+            p.setDataBytes(dataType, sizeBytes)
+            p.setDisplayBytes(dataType, remoteSize)
+            t.updateInfo(dataType = dataType, state = OperationState.SKIP, log = out.toLineString())
+            return@run ShellResult(code = 0, input = listOf(), out = out)
+        }
+
+        val cmd = Tar.buildCompressStdoutCommand(
+            exclusionList = exclusionList,
+            h = if (context.readFollowSymlinks().first()) "-h" else "",
+            srcDir = srcDir,
+            src = packageName,
+            extra = ct.getCompressPara(context.readCompressionLevel().first()),
+        )
+        executeStreamUpload(client = client, p = p, t = t, dataType = dataType, remoteDst = remoteDst, sizeBytes = sizeBytes, command = cmd)
     }
 }

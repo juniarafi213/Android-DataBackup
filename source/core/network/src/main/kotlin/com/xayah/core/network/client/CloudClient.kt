@@ -6,10 +6,13 @@ import com.xayah.core.model.database.CloudEntity
 import com.xayah.core.model.database.FTPExtra
 import com.xayah.core.model.database.SFTPExtra
 import com.xayah.core.model.database.SMBExtra
+import com.xayah.core.model.database.UsbSsdExtra
 import com.xayah.core.model.database.WebDAVExtra
 import com.xayah.core.network.util.getExtraEntity
 import com.xayah.core.rootservice.parcelables.PathParcelable
 import com.xayah.libpickyou.parcelables.DirChildrenParcelable
+import java.io.InputStream
+import java.io.OutputStream
 
 interface CloudClient {
     fun connect()
@@ -31,6 +34,23 @@ interface CloudClient {
     suspend fun setRemote(context: Context, onSet: suspend (remote: String, extra: String) -> Unit)
 }
 
+interface StreamingCloudClient : CloudClient {
+    fun uploadStream(
+        dstFilePath: String,
+        verify: Boolean,
+        compression: String,
+        totalBytes: Long,
+        onUploading: (read: Long, total: Long) -> Unit,
+        producer: (OutputStream) -> Boolean,
+    )
+
+    fun downloadStream(
+        srcFilePath: String,
+        onDownloading: (written: Long, total: Long) -> Unit,
+        consumer: (InputStream) -> Boolean,
+    )
+}
+
 fun CloudEntity.getCloud() = when (this.type) {
     CloudType.FTP -> {
         val extra = getExtraEntity<FTPExtra>()!!
@@ -50,5 +70,10 @@ fun CloudEntity.getCloud() = when (this.type) {
     CloudType.SFTP -> {
         val extra = getExtraEntity<SFTPExtra>()!!
         SFTPClientImpl(this, extra)
+    }
+
+    CloudType.USB_SSD -> {
+        val extra = getExtraEntity<UsbSsdExtra>() ?: UsbSsdExtra()
+        UsbSsdClientImpl(this, extra)
     }
 }

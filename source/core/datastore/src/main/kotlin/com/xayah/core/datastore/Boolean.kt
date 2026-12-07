@@ -18,6 +18,8 @@ val KeyLoadSystemApps = booleanPreferencesKey("load_system_apps")
 val KeyBackupConfigs = booleanPreferencesKey("backup_configs")
 val KeyRestorePermissions = booleanPreferencesKey("restore_permissions")
 val KeyRestoreSsaid = booleanPreferencesKey("restore_ssaid")
+val KeyBackupSystemAccounts = booleanPreferencesKey("backup_system_accounts")
+val KeyRestoreSystemAccounts = booleanPreferencesKey("restore_system_accounts")
 
 // -----------------------------------------Read-----------------------------------------
 fun Context.readMonet() = readStoreBoolean(key = KeyMonet, defValue = true)
@@ -34,6 +36,8 @@ fun Context.readAutoScreenOff() = readStoreBoolean(key = KeyAutoScreenOff, defVa
 fun Context.readBackupConfigs() = readStoreBoolean(key = KeyBackupConfigs, defValue = true)
 fun Context.readRestorePermissions() = readStoreBoolean(key = KeyRestorePermissions, defValue = true)
 fun Context.readRestoreSsaid() = readStoreBoolean(key = KeyRestoreSsaid, defValue = true)
+fun Context.readBackupSystemAccounts() = readStoreBoolean(key = KeyBackupSystemAccounts, defValue = true)
+fun Context.readRestoreSystemAccounts() = readStoreBoolean(key = KeyRestoreSystemAccounts, defValue = true)
 
 // -----------------------------------------Write-----------------------------------------
 suspend fun Context.saveMonet(value: Boolean) = saveStoreBoolean(key = KeyMonet, value = value)
@@ -50,3 +54,5 @@ suspend fun Context.saveAutoScreenOff(value: Boolean) = saveStoreBoolean(key = K
 suspend fun Context.saveBackupConfigs(value: Boolean) = saveStoreBoolean(key = KeyBackupConfigs, value = value)
 suspend fun Context.saveRestorePermissions(value: Boolean) = saveStoreBoolean(key = KeyRestorePermissions, value = value)
 suspend fun Context.saveRestoreSsaid(value: Boolean) = saveStoreBoolean(key = KeyRestoreSsaid, value = value)
+suspend fun Context.saveBackupSystemAccounts(value: Boolean) = saveStoreBoolean(key = KeyBackupSystemAccounts, value = value)
+suspend fun Context.saveRestoreSystemAccounts(value: Boolean) = saveStoreBoolean(key = KeyRestoreSystemAccounts, value = value)

@@ -14,6 +14,7 @@ import com.xayah.core.model.database.MediaEntity
 import com.xayah.core.model.database.TaskDetailMediaEntity
 import com.xayah.core.model.database.TaskEntity
 import com.xayah.core.network.client.CloudClient
+import com.xayah.core.network.client.StreamingCloudClient
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.service.util.CommonBackupUtil
 import com.xayah.core.service.util.MediumRestoreUtil
@@ -73,8 +74,13 @@ internal class RestoreServiceCloudImpl @Inject constructor() : AbstractRestoreSe
         if (m.path.isEmpty()) {
             t.update(state = OperationState.ERROR, log = "Path is empty.")
         } else {
-            mMediumRestoreUtil.download(client = mClient, m = m, t = t, dataType = DataType.PACKAGE_MEDIA, srcDir = remoteFileDir, dstDir = srcDir) { mM, mT, mPath ->
-                mMediumRestoreUtil.restoreMedia(m = mM, t = mT, srcDir = mPath)
+            val streamingClient = mClient as? StreamingCloudClient
+            if (streamingClient != null) {
+                mMediumRestoreUtil.streamRestoreMedia(client = streamingClient, m = m, t = t, remoteSrcDir = remoteFileDir)
+            } else {
+                mMediumRestoreUtil.download(client = mClient, m = m, t = t, dataType = DataType.PACKAGE_MEDIA, srcDir = remoteFileDir, dstDir = srcDir) { mM, mT, mPath ->
+                    mMediumRestoreUtil.restoreMedia(m = mM, t = mT, srcDir = mPath)
+                }
             }
         }
 

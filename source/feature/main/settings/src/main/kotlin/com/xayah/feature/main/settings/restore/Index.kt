@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xayah.core.datastore.KeyCleanRestoring
 import com.xayah.core.datastore.KeyRestorePermissions
 import com.xayah.core.datastore.KeyRestoreSsaid
+import com.xayah.core.datastore.KeyRestoreSystemAccounts
 import com.xayah.core.datastore.readKillAppOption
 import com.xayah.core.datastore.saveKillAppOption
 import com.xayah.core.model.KillAppOption
@@ -99,6 +100,12 @@ fun PageRestoreSettings() {
                     defValue = true,
                     title = stringResource(id = R.string.restore_ssaid),
                     checkedText = stringResource(id = R.string.restore_ssaid_desc),
+                )
+                Switchable(
+                    key = KeyRestoreSystemAccounts,
+                    defValue = true,
+                    title = stringResource(id = R.string.restore_system_accounts),
+                    checkedText = stringResource(id = R.string.restore_system_accounts_desc),
                 )
             }
             InnerBottomSpacer(innerPadding = it)

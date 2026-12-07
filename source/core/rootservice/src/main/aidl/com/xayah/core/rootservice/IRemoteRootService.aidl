@@ -47,4 +47,8 @@ interface IRemoteRootService {
     void setOpsMode(int code, int uid, String packageName, int mode);
 
     String calculateMD5(String src);
+
+    ParcelFileDescriptor startStreamOutputCommand(String command, String streamId, String binDir, String filesDir);
+    ParcelFileDescriptor startStreamInputCommand(String command, String streamId, String binDir, String filesDir);
+    List<String> waitStreamCommand(String streamId);
 }

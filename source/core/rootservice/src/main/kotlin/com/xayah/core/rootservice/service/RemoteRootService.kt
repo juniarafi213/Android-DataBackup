@@ -26,6 +26,8 @@ import com.xayah.core.rootservice.util.withMainContext
 import com.xayah.core.util.GsonUtil
 import com.xayah.core.util.LogUtil
 import com.xayah.core.util.PathUtil
+import com.xayah.core.util.binDir
+import com.xayah.core.util.filesDir
 import com.xayah.core.util.model.ShellResult
 import com.xayah.core.util.withLog
 import kotlinx.coroutines.delay
@@ -37,6 +39,9 @@ import kotlinx.serialization.decodeFromByteArray
 import kotlinx.serialization.encodeToByteArray
 import kotlinx.serialization.protobuf.ProtoBuf
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
@@ -327,6 +332,51 @@ class RemoteRootService(private val context: Context) {
 
     suspend fun calculateMD5(src: String): String? =
         runCatching { getService().calculateMD5(src) }.onFailure(onFailure).getOrNull()
+
+    suspend fun streamOutputCommand(command: String, consumer: (InputStream) -> Unit): ShellResult = runCatching {
+        val streamId = UUID.randomUUID().toString()
+        val pfd = getService().startStreamOutputCommand(command, streamId, context.binDir(), context.filesDir())
+        var consumerError: Throwable? = null
+        try {
+            ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                consumer(input)
+            }
+        } catch (t: Throwable) {
+            consumerError = t
+        }
+        val raw = getService().waitStreamCommand(streamId)
+        val code = if (consumerError != null) -1 else (raw.firstOrNull()?.toIntOrNull() ?: -1)
+        val out = raw.drop(1).toMutableList()
+        if (consumerError != null) {
+            out.add(consumerError.message ?: consumerError.javaClass.simpleName)
+        }
+        ShellResult(code = code, input = listOf(command), out = out)
+    }.onFailure(onFailure).getOrElse {
+        ShellResult(code = -1, input = listOf(command), out = listOf(it.message ?: it.javaClass.simpleName))
+    }
+
+    suspend fun streamInputCommand(command: String, producer: (OutputStream) -> Unit): ShellResult = runCatching {
+        val streamId = UUID.randomUUID().toString()
+        val pfd = getService().startStreamInputCommand(command, streamId, context.binDir(), context.filesDir())
+        var producerError: Throwable? = null
+        try {
+            ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { output ->
+                producer(output)
+                output.flush()
+            }
+        } catch (t: Throwable) {
+            producerError = t
+        }
+        val raw = getService().waitStreamCommand(streamId)
+        val code = if (producerError != null) -1 else (raw.firstOrNull()?.toIntOrNull() ?: -1)
+        val out = raw.drop(1).toMutableList()
+        if (producerError != null) {
+            out.add(producerError.message ?: producerError.javaClass.simpleName)
+        }
+        ShellResult(code = code, input = listOf(command), out = out)
+    }.onFailure(onFailure).getOrElse {
+        ShellResult(code = -1, input = listOf(command), out = listOf(it.message ?: it.javaClass.simpleName))
+    }
 
     suspend fun writeJson(data: Any, dst: String): ShellResult = runCatching {
         var isSuccess: Boolean

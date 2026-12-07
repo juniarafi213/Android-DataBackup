@@ -24,6 +24,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xayah.core.datastore.KeyBackupConfigs
 import com.xayah.core.datastore.KeyBackupItself
+import com.xayah.core.datastore.KeyBackupSystemAccounts
 import com.xayah.core.datastore.KeyCheckKeystore
 import com.xayah.core.datastore.KeyCompressionTest
 import com.xayah.core.datastore.KeyFollowSymlinks
@@ -122,6 +123,12 @@ fun PageBackupSettings() {
                     defValue = true,
                     title = stringResource(id = R.string.backup_configs),
                     checkedText = stringResource(id = R.string.backup_configs_desc),
+                )
+                Switchable(
+                    key = KeyBackupSystemAccounts,
+                    defValue = true,
+                    title = stringResource(id = R.string.backup_system_accounts),
+                    checkedText = stringResource(id = R.string.backup_system_accounts_desc),
                 )
                 Switchable(
                     key = KeyCompressionTest,

@@ -5,6 +5,7 @@ import com.xayah.core.datastore.readKillAppOption
 import com.xayah.core.datastore.readResetRestoreList
 import com.xayah.core.datastore.readRestorePermissions
 import com.xayah.core.datastore.readRestoreSsaid
+import com.xayah.core.datastore.readRestoreSystemAccounts
 import com.xayah.core.datastore.readRestoreUser
 import com.xayah.core.datastore.saveLastRestoreTime
 import com.xayah.core.model.DataType
@@ -80,6 +81,7 @@ internal abstract class AbstractRestoreService : AbstractPackagesService() {
     abstract suspend fun getPackages(): List<PackageEntity>
     protected open suspend fun beforeSettingUpEnv() {}
     abstract suspend fun restore(type: DataType, userId: Int, p: PackageEntity, t: TaskDetailPackageEntity, srcDir: String)
+    protected open suspend fun restoreSystemAccounts(): Boolean = mCommonBackupUtil.restoreSystemAccounts(mConfigsDir).isSuccess
     protected open suspend fun clear() {}
 
     protected abstract val mPackagesRestoreUtil: PackagesRestoreUtil
@@ -165,10 +167,19 @@ internal abstract class AbstractRestoreService : AbstractPackagesService() {
                     mContext.getString(R.string.wait_for_remaining_data_processing)
                 )
 
+                var isSuccess = true
+                if (mContext.readRestoreSystemAccounts().first()) {
+                    log { "Restore system accounts enabled." }
+                    if (runCatchingOnService { if (!restoreSystemAccounts()) error("Failed to restore system accounts") }.not()) {
+                        isSuccess = false
+                    }
+                }
                 if (mContext.readResetRestoreList().first() && mTaskEntity.failureCount == 0) {
                     mPackageDao.clearActivated(OpType.RESTORE)
                 }
-                val isSuccess = runCatchingOnService { clear() }
+                if (runCatchingOnService { clear() }.not()) {
+                    isSuccess = false
+                }
                 entity.update(progress = 1f, state = if (isSuccess) OperationState.DONE else OperationState.ERROR)
             }
 

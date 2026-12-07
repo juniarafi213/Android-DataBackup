@@ -12,6 +12,7 @@ import com.xayah.core.model.database.MediaEntity
 import com.xayah.core.model.database.TaskDetailMediaEntity
 import com.xayah.core.model.util.formatSize
 import com.xayah.core.network.client.CloudClient
+import com.xayah.core.network.client.StreamingCloudClient
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.util.LogUtil
 import com.xayah.core.util.PathUtil
@@ -146,5 +147,68 @@ class MediumRestoreUtil @Inject constructor(
                 t.updateInfo(state = OperationState.SKIP, log = log { "Failed to connect to cloud or file not exist, skip: $src" })
             }
         }
+    }
+
+    suspend fun streamRestoreMedia(
+        client: StreamingCloudClient,
+        m: MediaEntity,
+        t: TaskDetailMediaEntity,
+        remoteSrcDir: String,
+    ) = run {
+        val ct = m.indexInfo.compressionType
+        val remoteSrc = mediaRepository.getArchiveDst(dstDir = remoteSrcDir, ct = ct)
+
+        if (client.exists(remoteSrc).not()) {
+            t.updateInfo(state = OperationState.ERROR, log = log { "Failed to connect to cloud or file not exist: $remoteSrc" })
+            return@run
+        }
+
+        val remoteSize = client.size(remoteSrc)
+        val dstDir = PathUtil.getParentPath(m.path)
+        val out = mutableListOf<String>()
+        var isSuccess = false
+        var flag = true
+        var progress = 0.0
+
+        t.updateInfo(state = OperationState.DOWNLOADING, bytes = remoteSize)
+        with(CoroutineScope(coroutineContext)) {
+            launch {
+                while (flag) {
+                    t.updateInfo(content = progress.formatSize())
+                    delay(500)
+                }
+            }
+        }
+
+        val cmd = Tar.buildDecompressStdinCommand(
+            exclusionList = listOf(),
+            clear = if (context.readCleanRestoring().first()) "--recursive-unlink" else "",
+            m = false,
+            dst = dstDir,
+            extra = ct.decompressPara,
+        )
+        runCatching {
+            client.downloadStream(
+                srcFilePath = remoteSrc,
+                onDownloading = { written, _ -> progress = written.toDouble() },
+            ) { inStream ->
+                val res = rootService.streamInputCommand(cmd) { procOut ->
+                    inStream.copyTo(procOut, 64 * 1024)
+                }
+                out.addAll(res.out)
+                res.isSuccess
+            }
+            isSuccess = true
+        }.onFailure {
+            isSuccess = false
+            out.add(log { it.localizedMessage ?: it.javaClass.simpleName })
+        }
+
+        flag = false
+        t.updateInfo(
+            state = if (isSuccess) OperationState.DONE else OperationState.ERROR,
+            log = out.toLineString(),
+            content = progress.formatSize(),
+        )
     }
 }

@@ -17,8 +17,12 @@ import com.xayah.core.model.FileItem
 import com.xayah.core.model.OpType
 import com.xayah.core.rootservice.service.RemoteRootService
 import com.xayah.core.util.ConfigsConfigurationsName
+import com.xayah.core.util.ConfigsSystemAccountsName
 import com.xayah.core.util.LogUtil
 import com.xayah.core.util.PathUtil
+import com.xayah.core.util.SymbolUtil
+import com.xayah.core.util.command.BaseUtil
+import com.xayah.core.util.command.SELinux
 import com.xayah.core.util.command.Tar
 import com.xayah.core.util.model.ShellResult
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -152,5 +156,128 @@ class CommonBackupUtil @Inject constructor(
         }
 
         ShellResult(code = if (isSuccess) 0 else -1, input = listOf(), out = out)
+    }
+
+    fun getSystemAccountsDst(dstDir: String) = "${dstDir}/$ConfigsSystemAccountsName"
+
+    suspend fun backupSystemAccounts(dstDir: String): ShellResult = run {
+        log { "Backing up system accounts..." }
+        val out = mutableListOf<String>()
+        val users = rootService.getUsers().map { it.id }.ifEmpty { listOf(0) }
+        val suffixes = listOf("", "-wal", "-shm", "-journal")
+        val relPaths = mutableListOf<String>()
+        users.forEach { userId ->
+            val bases = listOf(
+                "system_ce/$userId/accounts_ce.db",
+                "system_de/$userId/accounts_de.db",
+                "system/users/$userId/accounts.db",
+            )
+            bases.forEach { base ->
+                suffixes.forEach { suffix ->
+                    val rel = "$base$suffix"
+                    if (rootService.exists("/data/$rel")) {
+                        relPaths.add(rel)
+                    }
+                }
+            }
+        }
+
+        if (relPaths.isEmpty()) {
+            out.add(log { "No system account databases found, skip." })
+            return@run ShellResult(code = 0, input = listOf(), out = out)
+        }
+
+        val dst = getSystemAccountsDst(dstDir)
+        val quotedPaths = relPaths.joinToString(" ") { "${SymbolUtil.QUOTE}$it${SymbolUtil.QUOTE}" }
+        val res = BaseUtil.execute(
+            "tar",
+            "--totals",
+            "-cpf",
+            "${SymbolUtil.QUOTE}$dst${SymbolUtil.QUOTE}",
+            "-C",
+            "/data",
+            "--",
+            quotedPaths,
+        )
+        out.addAll(res.out)
+        var isSuccess = res.isSuccess
+        if (isSuccess) {
+            testArchive(src = dst, ct = CompressionType.TAR).also { testRes ->
+                isSuccess = isSuccess && testRes.isSuccess
+                out.addAll(testRes.out)
+            }
+        }
+        ShellResult(code = if (isSuccess) 0 else -1, input = res.input, out = out)
+    }
+
+    suspend fun restoreSystemAccounts(srcDir: String): ShellResult = run {
+        log { "Restoring system accounts..." }
+        val out = mutableListOf<String>()
+        val src = getSystemAccountsDst(srcDir)
+        if (rootService.exists(src).not()) {
+            out.add(log { "No system accounts archive found at $src, skip." })
+            return@run ShellResult(code = 0, input = listOf(), out = out)
+        }
+
+        val listRes = BaseUtil.execute("tar", "-tf", "${SymbolUtil.QUOTE}$src${SymbolUtil.QUOTE}")
+        if (listRes.isSuccess.not()) {
+            out.addAll(listRes.out)
+            return@run ShellResult(code = -1, input = listRes.input, out = out)
+        }
+
+        val archivedFiles = listRes.out.map { it.trim().trimStart('.', '/') }.filter { it.isNotEmpty() && !it.endsWith("/") }
+        val parentDirs = archivedFiles.map { PathUtil.getParentPath(it) }.distinct()
+        val savedContexts = mutableMapOf<String, String>()
+        val savedOwners = mutableMapOf<String, Pair<UInt, UInt>>()
+
+        parentDirs.forEach { relDir ->
+            val absDir = "/data/$relDir"
+            val ctxRes = SELinux.getContext(path = absDir)
+            if (ctxRes.isSuccess && ctxRes.outString.trim().isNotEmpty()) {
+                savedContexts[relDir] = ctxRes.outString.trim()
+            }
+            val (uid, gid) = rootService.getUidGid(absDir)
+            savedOwners[relDir] = if (uid != 0u && uid != UInt.MAX_VALUE && gid != UInt.MAX_VALUE) (uid to gid) else (1000u to 1000u)
+            // Remove stale SQLite journal/WAL/SHM files before extracting archived databases.
+            BaseUtil.execute(
+                "rm",
+                "-f",
+                "${SymbolUtil.QUOTE}$absDir/accounts_ce.db${SymbolUtil.QUOTE}*",
+                "${SymbolUtil.QUOTE}$absDir/accounts_de.db${SymbolUtil.QUOTE}*",
+                "${SymbolUtil.QUOTE}$absDir/accounts.db${SymbolUtil.QUOTE}*",
+            )
+        }
+
+        val extractRes = BaseUtil.execute(
+            "tar",
+            "--totals",
+            "-xpf",
+            "${SymbolUtil.QUOTE}$src${SymbolUtil.QUOTE}",
+            "-C",
+            "/data",
+        )
+        out.addAll(extractRes.out)
+        var isSuccess = extractRes.isSuccess
+
+        archivedFiles.forEach { relFile ->
+            val absFile = "/data/$relFile"
+            val relDir = PathUtil.getParentPath(relFile)
+            val (uid, gid) = savedOwners[relDir] ?: (1000u to 1000u)
+            val ctx = savedContexts[relDir].orEmpty().ifEmpty { "u:object_r:system_data_file:s0" }
+            BaseUtil.execute("chown", "${uid}:${gid}", "${SymbolUtil.QUOTE}$absFile${SymbolUtil.QUOTE}").also {
+                isSuccess = isSuccess && it.isSuccess
+                out.addAll(it.out)
+            }
+            BaseUtil.execute("chmod", "0660", "${SymbolUtil.QUOTE}$absFile${SymbolUtil.QUOTE}").also {
+                isSuccess = isSuccess && it.isSuccess
+                out.addAll(it.out)
+            }
+            BaseUtil.execute("chcon", "${SymbolUtil.QUOTE}$ctx${SymbolUtil.QUOTE}", "${SymbolUtil.QUOTE}$absFile${SymbolUtil.QUOTE}").also {
+                isSuccess = isSuccess && it.isSuccess
+                out.addAll(it.out)
+            }
+        }
+        out.add(log { "System accounts restored. Please reboot immediately for changes to take effect." })
+        ShellResult(code = if (isSuccess) 0 else -1, input = extractRes.input, out = out)
     }
 }

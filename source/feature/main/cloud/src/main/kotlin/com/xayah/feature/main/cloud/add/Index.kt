@@ -69,6 +69,12 @@ fun PageCloudAddAccount() {
                 ) {
                     navController.navigateSingle(MainRoutes.SFTPSetup.getRoute(encodedURLWithSpace))
                 }
+                Clickable(
+                    icon = CloudType.USB_SSD.icon,
+                    title = CloudType.USB_SSD.title,
+                ) {
+                    navController.navigateSingle(MainRoutes.UsbSsdSetup.getRoute(encodedURLWithSpace))
+                }
             }
         }
     }

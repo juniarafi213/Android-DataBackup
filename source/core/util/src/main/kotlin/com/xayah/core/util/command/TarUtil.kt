@@ -165,4 +165,31 @@ object Tar {
             )
         }
     }
+
+    fun buildCompressInCurStdoutCommand(cur: String, src: String, extra: String): String {
+        val tarCmd = "cd ${SymbolUtil.QUOTE}$cur${SymbolUtil.QUOTE} && tar --totals -cpf - $src"
+        return if (extra.isEmpty()) tarCmd else "$tarCmd | $extra"
+    }
+
+    fun buildCompressStdoutCommand(exclusionList: List<String>, h: String, srcDir: String, src: String, extra: String): String {
+        val exclusion = exclusionList.trim().map { "--exclude=$it" }.toSpaceString()
+        val parts = listOf("tar", "--totals", exclusion, h, "-cpf", "-", "-C", "${SymbolUtil.QUOTE}$srcDir${SymbolUtil.QUOTE}", "--", "${SymbolUtil.QUOTE}$src${SymbolUtil.QUOTE}")
+            .trim()
+            .toSpaceString()
+        return if (extra.isEmpty()) parts else "$parts | $extra"
+    }
+
+    fun buildDecompressStdinCommand(dst: String, extra: String): String {
+        val tarCmd = "tar --totals -xmpf - -C ${SymbolUtil.QUOTE}$dst${SymbolUtil.QUOTE}"
+        return if (extra.isEmpty()) tarCmd else "zstd -d -c - | $tarCmd"
+    }
+
+    fun buildDecompressStdinCommand(exclusionList: List<String>, clear: String, m: Boolean, dst: String, extra: String): String {
+        val exclusion = exclusionList.trim().map { "--exclude=$it" }.toSpaceString()
+        val xFlag = if (m) "-xmpf" else "-xpf"
+        val tarCmd = listOf("tar", "--totals", exclusion, clear, xFlag, "-", "-C", "${SymbolUtil.QUOTE}$dst${SymbolUtil.QUOTE}")
+            .trim()
+            .toSpaceString()
+        return if (extra.isEmpty()) tarCmd else "zstd -d -c - | $tarCmd"
+    }
 }

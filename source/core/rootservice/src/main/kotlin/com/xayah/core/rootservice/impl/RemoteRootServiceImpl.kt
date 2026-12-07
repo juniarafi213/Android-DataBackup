@@ -49,6 +49,9 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import kotlin.io.path.pathString
 
 internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRootService.Stub() {
@@ -516,4 +519,115 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
     }
 
     override fun calculateMD5(src: String): String = synchronized(lock) { HashUtil.calculateMD5(src) }
+
+    private data class StreamSession(
+        val process: Process,
+        val outputLines: MutableList<String>,
+        val doneLatch: CountDownLatch,
+        @Volatile var exitCode: Int = -1,
+    )
+
+    private val streamSessions = ConcurrentHashMap<String, StreamSession>()
+
+    private fun buildNsenterProcess(command: String, binDir: String, filesDir: String, redirectErr: Boolean): Process {
+        val script = "export PATH=\"$binDir:\$PATH\"; export HOME=\"$filesDir\"; set -o pipefail; $command"
+        return ProcessBuilder("nsenter", "--mount=/proc/1/ns/mnt", "sh", "-c", script)
+            .redirectErrorStream(redirectErr)
+            .start()
+    }
+
+    override fun startStreamOutputCommand(command: String, streamId: String, binDir: String, filesDir: String): ParcelFileDescriptor {
+        val pipe = ParcelFileDescriptor.createPipe()
+        val process = buildNsenterProcess(command, binDir, filesDir, redirectErr = false)
+        val outLines = Collections.synchronizedList(mutableListOf<String>())
+        val latch = CountDownLatch(1)
+        val session = StreamSession(process = process, outputLines = outLines, doneLatch = latch)
+        streamSessions[streamId] = session
+
+        val errThread = Thread {
+            runCatching {
+                process.errorStream.bufferedReader().useLines { lines ->
+                    lines.forEach { outLines.add(it) }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        Thread {
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { pipeOut ->
+                    process.inputStream.use { procOut ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = procOut.read(buf)
+                            if (n <= 0) break
+                            pipeOut.write(buf, 0, n)
+                        }
+                        pipeOut.flush()
+                    }
+                }
+            } catch (t: Throwable) {
+                outLines.add(t.message ?: t.javaClass.simpleName)
+                runCatching { process.destroyForcibly() }
+            } finally {
+                runCatching { errThread.join(5000) }
+                session.exitCode = runCatching { process.waitFor() }.getOrDefault(-1)
+                latch.countDown()
+            }
+        }.apply { isDaemon = true; start() }
+
+        return pipe[0]
+    }
+
+    override fun startStreamInputCommand(command: String, streamId: String, binDir: String, filesDir: String): ParcelFileDescriptor {
+        val pipe = ParcelFileDescriptor.createPipe()
+        val process = buildNsenterProcess(command, binDir, filesDir, redirectErr = true)
+        val outLines = Collections.synchronizedList(mutableListOf<String>())
+        val latch = CountDownLatch(1)
+        val session = StreamSession(process = process, outputLines = outLines, doneLatch = latch)
+        streamSessions[streamId] = session
+
+        val logThread = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { outLines.add(it) }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        Thread {
+            try {
+                ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).use { pipeIn ->
+                    process.outputStream.use { procIn ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = pipeIn.read(buf)
+                            if (n <= 0) break
+                            procIn.write(buf, 0, n)
+                        }
+                        procIn.flush()
+                    }
+                }
+            } catch (t: Throwable) {
+                outLines.add(t.message ?: t.javaClass.simpleName)
+                runCatching { process.destroyForcibly() }
+            } finally {
+                runCatching { logThread.join(5000) }
+                session.exitCode = runCatching { process.waitFor() }.getOrDefault(-1)
+                latch.countDown()
+            }
+        }.apply { isDaemon = true; start() }
+
+        return pipe[1]
+    }
+
+    override fun waitStreamCommand(streamId: String): List<String> {
+        val session = streamSessions.remove(streamId) ?: return listOf("-1", "Missing stream session: $streamId")
+        runCatching { session.doneLatch.await() }
+        val result = ArrayList<String>(session.outputLines.size + 1)
+        result.add(session.exitCode.toString())
+        synchronized(session.outputLines) {
+            result.addAll(session.outputLines)
+        }
+        return result
+    }
 }

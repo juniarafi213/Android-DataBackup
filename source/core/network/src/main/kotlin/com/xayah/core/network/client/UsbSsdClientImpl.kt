@@ -87,7 +87,7 @@ class UsbSsdClientImpl(
         return resp
     }
 
-    override fun connect() = synchronized(lock) {
+    override fun connect(): Unit = synchronized(lock) {
         disconnectInternal()
         val host = entity.host.ifBlank { "127.0.0.1" }
         val port = extra.port
@@ -118,7 +118,7 @@ class UsbSsdClientImpl(
         socket = null
     }
 
-    override fun disconnect() = synchronized(lock) {
+    override fun disconnect(): Unit = synchronized(lock) {
         disconnectInternal()
     }
 
@@ -187,7 +187,7 @@ class UsbSsdClientImpl(
         totalBytes: Long,
         onUploading: (read: Long, total: Long) -> Unit,
         producer: (OutputStream) -> Boolean,
-    ) = synchronized(lock) {
+    ): Unit = synchronized(lock) {
         ensureConnected()
         log { "uploadStream: -> $dstFilePath (verify=$verify, compression=$compression)" }
         sendJson(JsonObject().apply {
@@ -269,7 +269,7 @@ class UsbSsdClientImpl(
         srcFilePath: String,
         onDownloading: (written: Long, total: Long) -> Unit,
         consumer: (InputStream) -> Boolean,
-    ) = synchronized(lock) {
+    ): Unit = synchronized(lock) {
         ensureConnected()
         log { "downloadStream: $srcFilePath" }
         val resp = sendJson(JsonObject().apply {

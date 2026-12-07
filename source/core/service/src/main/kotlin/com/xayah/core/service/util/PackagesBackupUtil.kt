@@ -451,6 +451,9 @@ class PackagesBackupUtil @Inject constructor(
                     input.copyTo(outStream, 64 * 1024)
                 }
                 out.addAll(result.out)
+                if (result.isSuccess.not() && result.out.isNotEmpty()) {
+                    log { "Stream command failed (${result.code}): ${result.outString}" }
+                }
                 result.isSuccess
             }
             isSuccess = true

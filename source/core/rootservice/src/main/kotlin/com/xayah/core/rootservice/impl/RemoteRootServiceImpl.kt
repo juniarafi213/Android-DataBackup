@@ -531,7 +531,7 @@ internal class RemoteRootServiceImpl(private val context: Context) : IRemoteRoot
 
     private fun buildNsenterProcess(command: String, binDir: String, filesDir: String, redirectErr: Boolean): Process {
         val script = "export PATH=\"$binDir:\$PATH\"; export HOME=\"$filesDir\"; set -o pipefail; $command"
-        return ProcessBuilder("nsenter", "--mount=/proc/1/ns/mnt", "sh", "-c", script)
+        return ProcessBuilder("nsenter", "--mount=/proc/1/ns/mnt", "--", "sh", "-c", script)
             .redirectErrorStream(redirectErr)
             .start()
     }
